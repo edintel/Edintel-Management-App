@@ -122,9 +122,7 @@ class PostVentaManagementService extends BaseGraphService {
 
       const response = await this.client
         .api(
-          encodeURIComponent(
-            `/sites/${this.siteId}/lists/${this.config.lists.controlPV}/items`
-          )
+          `/sites/${this.siteId}/lists/${this.config.lists.controlPV}/items`
         )
         .header("Prefer", "HonorNonIndexedQueriesWarningMayFailRandomly")
         .post({
