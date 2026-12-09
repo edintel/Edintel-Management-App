@@ -1,5 +1,6 @@
 import { Client } from "@microsoft/microsoft-graph-client";
 import { generateUniqueMessageId } from "../utils/randomUtils";
+import { encodeDrivePath } from "../utils/fileNameUtils";
 
 class BaseGraphService {
   constructor(msalInstance) {
@@ -151,7 +152,9 @@ class BaseGraphService {
         .substring(7)}.${fileExtension}`;
     }
 
-    const filePath = `${folderPath}/${uniqueFileName}`;
+    // La ruta debe ir codificada: nombres con #, %, espacios o tildes
+    // rompen la URL si se envían tal cual (createFolder ya codifica igual).
+    const filePath = encodeDrivePath(`${folderPath}/${uniqueFileName}`);
     if (file.size <= 4 * 1024 * 1024) {
       const response = await this.client
         .api(`/sites/${siteId}/drives/${driveId}/root:${filePath}:/content`)

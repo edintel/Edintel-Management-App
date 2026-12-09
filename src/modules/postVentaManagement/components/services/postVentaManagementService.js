@@ -1,6 +1,13 @@
 import { Link } from "react-router-dom";
 import BaseGraphService from "../../../../services/BaseGraphService";
 import { generateRandomNumber } from "../../../../utils/randomUtils";
+import { sanitizeFileName } from "../../../../utils/fileNameUtils";
+import {
+  findColumn,
+  fitTextToColumn,
+  escapeODataString,
+  describeGraphError,
+} from "./ticketFieldRules";
 import { isAdministrativeDoc } from "../../constants/documentTypes";
 
 class PostVentaManagementService extends BaseGraphService {
@@ -104,16 +111,56 @@ class PostVentaManagementService extends BaseGraphService {
    * @param {string} stData.systemId - System ID
    * @returns {Promise<Object>} Created Service Ticket
    */
+  /**
+   * Definición de columnas de "Control PV" (se pide una vez y se guarda).
+   * Si falla, devuelve [] y los valores se envían sin ajustar.
+   */
+  async getControlPVColumns() {
+    if (!this._controlPVColumns) {
+      this._controlPVColumns = this.client
+        .api(`/sites/${this.siteId}/lists/${this.config.lists.controlPV}/columns`)
+        .get()
+        .then((response) => response.value || [])
+        .catch((error) => {
+          console.warn("No se pudieron leer las columnas de Control PV:", error);
+          this._controlPVColumns = null;
+          return [];
+        });
+    }
+    return this._controlPVColumns;
+  }
+
+  async assertSTNotTaken(st, columns, excludeTicketId = null) {
+    const titleColumn = findColumn(columns, "Title");
+    if (!titleColumn?.enforceUniqueValues) return;
+
+    const response = await this.client
+      .api(`/sites/${this.siteId}/lists/${this.config.lists.controlPV}/items`)
+      .header("Prefer", "HonorNonIndexedQueriesWarningMayFailRandomly")
+      .filter(`fields/Title eq '${escapeODataString(st)}'`)
+      .get();
+
+    const taken = (response.value || []).some((item) => item.id !== excludeTicketId);
+    if (taken) {
+      throw new Error(`Ya existe un ticket con el ST ${st}. Revise la lista de tickets antes de crearlo de nuevo.`);
+    }
+  }
+
   async createServiceTicket(stData) {
     console.log("data de service", stData);
-    try {
-      await this.initializeGraphClient();
+    await this.initializeGraphClient();
 
+    // Validaciones con mensajes claros (se muestran tal cual en el formulario)
+    const columns = await this.getControlPVColumns();
+    const scope = fitTextToColumn(stData.scope, findColumn(columns, "alcance"), "alcance");
+    await this.assertSTNotTaken(stData.st, columns);
+
+    try {
       const fields = {
         Title: stData.st,
         SitioIDLookupId: stData.siteId,
         SistemaIDLookupId: stData.systemId,
-        alcance: stData.scope,
+        alcance: scope,
         Estado: "Iniciada",
         Tipo: stData.type,
         Link: stData.link,
@@ -131,8 +178,8 @@ class PostVentaManagementService extends BaseGraphService {
 
       return response;
     } catch (error) {
-      console.error("Error creating service ticket:", error);
-      throw new Error(`Error creating service ticket: ${error.message}`);
+      console.error("Error creating service ticket:", error, error?.body);
+      throw new Error(`Error al crear el ticket en SharePoint: ${describeGraphError(error)}`);
     }
   }
 
@@ -840,12 +887,14 @@ class PostVentaManagementService extends BaseGraphService {
 
   async updateTicket(ticketId, data) {
     await this.initializeGraphClient();
+    const columns = await this.getControlPVColumns();
+    const scope = fitTextToColumn(data.scope, findColumn(columns, "alcance"), "alcance");
     try {
       const fields = {
         Title: data.st,
         SitioIDLookupId: parseInt(data.siteId),
         SistemaIDLookupId: parseInt(data.systemId),
-        alcance: data.scope,
+        alcance: scope,
         Tipo: data.type,
         Link: data.link?.trim() || "",
         Equiment: data.waitingEquiment || false,
@@ -1145,8 +1194,11 @@ class PostVentaManagementService extends BaseGraphService {
         const fileExtension = file.name.split(".").pop().toLowerCase();
         const timestamp = Date.now();
         const randomNum = generateRandomNumber(8);
-        const baseFileName =
-          customFileName || `${documentType}-${timestamp}-${randomNum}`;
+        // El nombre visible viene del usuario o del archivo original
+        // (p. ej. "RE: Solicitud #45.msg"): limpiarlo para SharePoint.
+        const baseFileName = customFileName
+          ? sanitizeFileName(customFileName, `${documentType}-${timestamp}-${randomNum}`)
+          : `${documentType}-${timestamp}-${randomNum}`;
         const fileName = `${baseFileName}.${fileExtension}`;
 
         const itemId = await this.uploadFile(
